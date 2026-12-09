@@ -25,6 +25,8 @@ const PICKED_CHECK: Duration = Duration::from_secs(10);
 // a speaker the system hasn't asked for sound in this long is treated as gone and opened again
 // (the system asks every ~10 ms, paused or not, so this is a long gap)
 const SPEAKER_SILENT: Duration = Duration::from_millis(1500);
+// shorter than that, just enough to tell a speaker that stopped asking from one that's asking with nothing to give
+const SPEAKER_IDLE: Duration = Duration::from_millis(500);
 
 // a new output that isn't ready yet (bluetooth headphones the system made default a moment early) is tried again this often
 const OUTPUT_RETRY: Duration = Duration::from_millis(250);
@@ -334,6 +336,11 @@ impl Player {
     // waiting for a sound output to come back, so the song isn't stuck, only silent until it does
     pub fn output_stalled(&self) -> bool {
         self.stalled.is_some()
+    }
+
+    // the speaker hasn't asked for sound lately (it asks every ~10 ms even with nothing to play), so a song that isn't moving is the output's fault, not the download's
+    pub fn speaker_idle(&self) -> bool {
+        self.output.is_none() || self.heard.1.elapsed() >= SPEAKER_IDLE
     }
 
     // active audio path numbers for the stream info sheet
