@@ -199,9 +199,19 @@ impl Player {
     }
 
     fn start(&mut self, song: Song) {
-        self.stalled = None;
+        let waiting = self.stalled.take();
         if let Err(e) = self.ensure_output() {
-            self.shared.fail(e);
+            // an output that's mid-switch (bluetooth the system made default a moment early) gets the same retries as a playing song
+            let now = Instant::now();
+            let since = waiting.map_or(now, |s| s.since);
+            if since.elapsed() >= OUTPUT_GIVE_UP {
+                self.shared.fail(e);
+                return;
+            }
+            self.let_go(Some(&song.source));
+            self.shared.paused.store(false, Ordering::Release);
+            self.current = Some(song);
+            self.stalled = Some(Stalled { at: 0.0, since, tried: now });
             return;
         }
         if let Ok(mut e) = self.shared.error.lock() {
@@ -318,6 +328,11 @@ impl Player {
 
     pub fn has_song(&self) -> bool {
         self.current.is_some()
+    }
+
+    // waiting for a sound output to come back, so the song isn't stuck, only silent until it does
+    pub fn output_stalled(&self) -> bool {
+        self.stalled.is_some()
     }
 
     // active audio path numbers for the stream info sheet
