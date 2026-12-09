@@ -25,6 +25,18 @@ const PICKED_CHECK: Duration = Duration::from_secs(10);
 // a speaker the system hasn't asked for sound in this long is treated as gone and opened again
 const SPEAKER_SILENT: Duration = Duration::from_secs(4);
 
+// a new output that isn't ready yet (bluetooth headphones the system made default a moment early) is tried again this often
+const OUTPUT_RETRY: Duration = Duration::from_secs(1);
+// and given up on after this long, with an error the player can show
+const OUTPUT_GIVE_UP: Duration = Duration::from_secs(20);
+
+// a song whose speaker went away and couldn't be opened again yet, kept at the second it was on
+struct Stalled {
+    at: f64,
+    since: Instant,
+    tried: Instant,
+}
+
 // what the symphonia decoder opened, written once per track for the stream info sheet
 #[derive(Clone, Debug, Default)]
 pub struct DecodedMeta {
@@ -126,6 +138,8 @@ pub struct Player {
     // the speaker picked on the device output page, none follows the system's default
     preferred: Option<String>,
     picked_checked: Instant,
+    // set while the output is being opened again after a switch failed, so the song carries on from the same second
+    stalled: Option<Stalled>,
 }
 
 impl Default for Player {
@@ -148,6 +162,7 @@ impl Player {
             heard: (0, Instant::now()),
             preferred: None,
             picked_checked: Instant::now(),
+            stalled: None,
         }
     }
 
@@ -184,6 +199,7 @@ impl Player {
     }
 
     fn start(&mut self, song: Song) {
+        self.stalled = None;
         if let Err(e) = self.ensure_output() {
             self.shared.fail(e);
             return;
@@ -224,6 +240,7 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
+        self.stalled = None;
         self.let_go(None);
         self.send(Command::Stop);
     }
@@ -254,8 +271,12 @@ impl Player {
     }
 
     pub fn seek(&mut self, seconds: f64) {
+        let seconds = seconds.clamp(0.0, self.duration().max(0.0));
+        if let Some(stalled) = &mut self.stalled {
+            stalled.at = seconds;
+        }
         self.shared.ended.store(false, Ordering::Release);
-        self.send(Command::Seek(seconds.clamp(0.0, self.duration().max(0.0))));
+        self.send(Command::Seek(seconds));
     }
 
     // the equalizer takes effect within one audio callback, with no gap in the sound
@@ -283,6 +304,9 @@ impl Player {
 
     // seconds into the song, from what the speaker has actually played
     pub fn position(&self) -> f64 {
+        if let Some(stalled) = &self.stalled {
+            return stalled.at;
+        }
         let rate = self.output.as_ref().map_or(48_000, |o| o.rate) as f64;
         let base = self.shared.base_ms.load(Ordering::Acquire) as f64 / 1000.0;
         (base + self.shared.played.load(Ordering::Acquire) as f64 / rate).min(self.duration().max(0.0))
@@ -330,7 +354,7 @@ impl Player {
     // opens the sound output again when it went away, went quiet or the system's default output changed, true when it did
     pub fn keep_output_alive(&mut self) -> bool {
         if self.output.is_none() {
-            return false;
+            return self.retry_stalled();
         }
         let lost = self.shared.lost.load(Ordering::Acquire) || self.speaker_went_quiet();
         let moved = !lost && self.device_checked.elapsed() >= DEVICE_CHECK && {
@@ -361,6 +385,20 @@ impl Player {
         now.is_some() && current != now
     }
 
+    // a switch that left no output open is tried again every second, so the song isn't stuck silent until it's started over
+    fn retry_stalled(&mut self) -> bool {
+        let Some(stalled) = &self.stalled else { return false };
+        if stalled.tried.elapsed() < OUTPUT_RETRY {
+            return false;
+        }
+        if stalled.since.elapsed() >= OUTPUT_GIVE_UP {
+            self.stalled = None;
+            self.shared.fail("Couldn't open the sound output. Check your speakers or headphones.".to_string());
+            return false;
+        }
+        self.reopen()
+    }
+
     // the speaker opened again from scratch, with the song and the one queued after it carrying on where they were
     fn reopen(&mut self) -> bool {
         let at = self.position();
@@ -368,8 +406,14 @@ impl Player {
         self.commands = None;
         self.output = None;
         if self.ensure_output().is_err() {
+            if self.current.is_some() {
+                let now = Instant::now();
+                let since = self.stalled.as_ref().map_or(now, |s| s.since);
+                self.stalled = Some(Stalled { at, since, tried: now });
+            }
             return false;
         }
+        self.stalled = None;
         if let Some(song) = self.current.clone() {
             self.send(Command::Load { buffer: song.source, gain: song.gain, duration: song.duration });
             self.send(Command::Seek(at));
