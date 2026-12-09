@@ -17,16 +17,17 @@ use stream::StreamBuffer;
 // half a second of sound queued ahead of the speaker
 const RING_SECONDS: f32 = 0.5;
 
-// how often the default output is checked, so plugging in headphones moves the sound over
-const DEVICE_CHECK: Duration = Duration::from_secs(2);
+// how often the default output is checked, so plugging in headphones moves the sound over before anyone notices
+const DEVICE_CHECK: Duration = Duration::from_millis(400);
 // how often a picked speaker that's unplugged is looked for again, listing every speaker is slow on some systems
 const PICKED_CHECK: Duration = Duration::from_secs(10);
 
 // a speaker the system hasn't asked for sound in this long is treated as gone and opened again
-const SPEAKER_SILENT: Duration = Duration::from_secs(4);
+// (the system asks every ~10 ms, paused or not, so this is a long gap)
+const SPEAKER_SILENT: Duration = Duration::from_millis(1500);
 
 // a new output that isn't ready yet (bluetooth headphones the system made default a moment early) is tried again this often
-const OUTPUT_RETRY: Duration = Duration::from_secs(1);
+const OUTPUT_RETRY: Duration = Duration::from_millis(250);
 // and given up on after this long, with an error the player can show
 const OUTPUT_GIVE_UP: Duration = Duration::from_secs(20);
 
